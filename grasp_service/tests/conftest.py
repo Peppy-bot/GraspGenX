@@ -83,13 +83,17 @@ def build_app(backend):
         app.state.gate.close()
 
 
+def client_of(app: FastAPI) -> httpx.AsyncClient:
+    transport = httpx.ASGITransport(app=app)
+    return httpx.AsyncClient(transport=transport, base_url="http://test")
+
+
 @pytest.fixture
 def serve(build_app):
     """Gives a client of an app that `build_app` builds."""
 
     def make(**changes) -> httpx.AsyncClient:
-        transport = httpx.ASGITransport(app=build_app(**changes))
-        return httpx.AsyncClient(transport=transport, base_url="http://test")
+        return client_of(build_app(**changes))
 
     return make
 

@@ -10,8 +10,12 @@ an exception.
 from __future__ import annotations
 
 import hmac
+import logging
+import time
+import traceback
 from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -20,13 +24,14 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
 from starlette.requests import ClientDisconnect
 
-from grasp_service.backend import GraspBackend
+from grasp_service.backend import BackendOutOfMemory, GraspBackend
 from grasp_service.conversion import ranked_grasps
-from grasp_service.gate import InferenceGate
+from grasp_service.gate import InferenceGate, QueueFull, QueueTimeout
 from grasp_service.points import MIN_POINTS, PointsError, decode_object_points
 from grasp_service.profiles import GripperProfile
 from grasp_service.schemas import (
     MAX_TOP_K,
+    RETRY_AFTER_S,
     ErrorResponse,
     FieldProblem,
     Grasp,
@@ -44,6 +49,40 @@ REQUEST_FIELDS = frozenset(GraspRequest.model_fields)
 # The status that the log gives to a request whose client left before the
 # end of its body. The client never reads it.
 CLIENT_LEFT = 499
+RETRY_AFTER = {"Retry-After": str(RETRY_AFTER_S)}
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class RequestFacts:
+    """The metadata of one request that its log line gives. A request fills
+    it as it moves; each request has its own."""
+
+    points: int | None = None
+    gripper: str | None = None
+    """A served gripper only: a name that is not served is input."""
+    top_k: int | None = None
+
+    def log_line(self, status: int, latency_s: float) -> str:
+        def shown(value: object) -> str:
+            return "-" if value is None else str(value)
+
+        return (
+            f"POST /v1/grasps status={status} latency_ms={latency_s * 1000:.1f} "
+            f"points={shown(self.points)} gripper={shown(self.gripper)} "
+            f"top_k={shown(self.top_k)}"
+        )
+
+
+def log_internal_error(error: BaseException) -> None:
+    """Logs the class and the stack frames of `error`, not its text, which
+    can hold input."""
+    frames = "".join(
+        f"\n  {frame.filename}:{frame.lineno} in {frame.name}"
+        for frame in traceback.extract_tb(error.__traceback__)
+    )
+    logger.error("internal error %s%s", type(error).__qualname__, frames)
 
 
 def error_response(
@@ -173,7 +212,7 @@ def create_app(
     async def get_health() -> HealthResponse:
         return health
 
-    async def answer_grasps(request: Request) -> JSONResponse:
+    async def answer_grasps(request: Request, facts: RequestFacts) -> JSONResponse:
         check_token(request, token)
         body = await read_body(request, settings.max_body_bytes)
         try:
@@ -188,6 +227,7 @@ def create_app(
                 "the gripper is not served",
                 known_grippers=grippers,
             )
+        facts.gripper, facts.top_k = gripper, grasp_request.top_k
         try:
             points = decode_object_points(
                 grasp_request.object_points, max_points=settings.max_points
@@ -195,7 +235,27 @@ def create_app(
         except PointsError as error:
             problem = FieldProblem(field="object_points", problem=str(error))
             raise invalid_request([problem]) from None
-        result = await gate.run(lambda: backend.infer(gripper, points))
+        facts.points = len(points)
+        try:
+            result = await gate.run(lambda: backend.infer(gripper, points))
+        except QueueFull:
+            raise Refusal(
+                429, "queue_full", "the waiting line is full", RETRY_AFTER
+            ) from None
+        except QueueTimeout:
+            raise Refusal(
+                503,
+                "queue_timeout",
+                f"the request waited longer than {settings.queue_timeout_s:g} s",
+                RETRY_AFTER,
+            ) from None
+        except BackendOutOfMemory:
+            raise Refusal(
+                503,
+                "gpu_out_of_memory",
+                "the GPU had no memory for the pass",
+                RETRY_AFTER,
+            ) from None
         grasps = ranked_grasps(
             result.value.poses,
             result.value.scores,
@@ -225,7 +285,10 @@ def create_app(
     @app.post(
         "/v1/grasps",
         response_model=GraspResponse,
-        responses={status: {"model": ErrorResponse} for status in (401, 413, 422)},
+        responses={
+            status: {"model": ErrorResponse}
+            for status in (401, 413, 422, 429, 500, 503)
+        },
         openapi_extra={
             "requestBody": {
                 "required": True,
@@ -236,11 +299,21 @@ def create_app(
         },
     )
     async def post_grasps(request: Request) -> Response:
+        started = time.perf_counter()
+        facts = RequestFacts()
         try:
-            return await answer_grasps(request)
+            response = await answer_grasps(request, facts)
         except Refusal as refusal:
-            return refusal.response
+            response = refusal.response
         except ClientDisconnect:
-            return Response(status_code=CLIENT_LEFT)
+            response = Response(status_code=CLIENT_LEFT)
+        except Exception as error:
+            log_internal_error(error)
+            response = error_response(
+                500, "internal_error", "an internal error occurred"
+            )
+        latency_s = time.perf_counter() - started
+        logger.info(facts.log_line(response.status_code, latency_s))
+        return response
 
     return app
