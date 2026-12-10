@@ -9,6 +9,7 @@ an exception.
 
 from __future__ import annotations
 
+import hmac
 from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
@@ -45,17 +46,51 @@ REQUEST_FIELDS = frozenset(GraspRequest.model_fields)
 CLIENT_LEFT = 499
 
 
-def error_response(status: int, error: str, message: str, **extra: Any) -> JSONResponse:
+def error_response(
+    status: int,
+    error: str,
+    message: str,
+    headers: Mapping[str, str] | None = None,
+    **extra: Any,
+) -> JSONResponse:
     body = ErrorResponse(error=error, message=message, **extra)
-    return JSONResponse(body.model_dump(exclude_none=True), status_code=status)
+    return JSONResponse(
+        body.model_dump(exclude_none=True), status_code=status, headers=headers
+    )
 
 
 class Refusal(Exception):
     """A request that gets an error answer. The answer holds no input."""
 
-    def __init__(self, status: int, error: str, message: str, **extra: Any):
+    def __init__(
+        self,
+        status: int,
+        error: str,
+        message: str,
+        headers: Mapping[str, str] | None = None,
+        **extra: Any,
+    ):
         super().__init__(error)
-        self.response = error_response(status, error, message, **extra)
+        self.response = error_response(status, error, message, headers, **extra)
+
+
+def check_token(request: Request, token: bytes | None) -> None:
+    """Raises a 401 `Refusal` unless `token` is None or the request holds
+    `Authorization: Bearer <token>`. The comparison is on bytes and takes
+    the same time for each wrong token of the same length."""
+    if token is None:
+        return
+    scheme, _, given = request.headers.get("authorization", "").partition(" ")
+    # Starlette decodes a header as latin-1, so this gives back its bytes.
+    if scheme.lower() != "bearer" or not hmac.compare_digest(
+        given.encode("latin-1"), token
+    ):
+        raise Refusal(
+            401,
+            "unauthorized",
+            "a valid bearer token is required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
 
 def field_problems(errors: Sequence[Mapping[str, Any]]) -> list[FieldProblem]:
@@ -107,6 +142,7 @@ def create_app(
     """The app that serves `backend`. A gripper is served when the backend
     has it and it has a profile."""
     grippers = [name for name in backend.openings if name in profiles]
+    token = None if settings.api_token is None else settings.api_token.encode("ascii")
     gate = InferenceGate(settings.max_queue, settings.queue_timeout_s)
     health = HealthResponse(
         status="ready",
@@ -138,6 +174,7 @@ def create_app(
         return health
 
     async def answer_grasps(request: Request) -> JSONResponse:
+        check_token(request, token)
         body = await read_body(request, settings.max_body_bytes)
         try:
             grasp_request = GraspRequest.model_validate_json(body)
@@ -188,7 +225,7 @@ def create_app(
     @app.post(
         "/v1/grasps",
         response_model=GraspResponse,
-        responses={status: {"model": ErrorResponse} for status in (413, 422)},
+        responses={status: {"model": ErrorResponse} for status in (401, 413, 422)},
         openapi_extra={
             "requestBody": {
                 "required": True,

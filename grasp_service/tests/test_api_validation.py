@@ -7,6 +7,7 @@ import logging
 import numpy as np
 import pytest
 
+from grasp_service.tests.conftest import POST_GRASPS_SCOPE
 from grasp_service.tests.fake_backend import cloud, encoded
 
 pytestmark = pytest.mark.anyio
@@ -194,21 +195,7 @@ async def test_a_client_that_leaves_in_the_body_gives_no_error_log(build_app, ca
     async def send(message):
         sent.append(message)
 
-    scope = {
-        "type": "http",
-        "asgi": {"version": "3.0"},
-        "http_version": "1.1",
-        "method": "POST",
-        "scheme": "http",
-        "path": "/v1/grasps",
-        "raw_path": b"/v1/grasps",
-        "query_string": b"",
-        "root_path": "",
-        "headers": [(b"content-type", b"application/json")],
-        "client": ("127.0.0.1", 50000),
-        "server": ("test", 80),
-    }
-    await app(scope, receive, send)
+    await app(POST_GRASPS_SCOPE, receive, send)
     assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
     assert sent[0]["status"] == 499
 

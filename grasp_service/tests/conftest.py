@@ -37,6 +37,23 @@ TEST_SETTINGS = Settings(
     max_body_bytes=64_000,
 )
 
+# The ASGI scope of a POST /v1/grasps, for a test that drives the app with
+# its own receive and send.
+POST_GRASPS_SCOPE = {
+    "type": "http",
+    "asgi": {"version": "3.0"},
+    "http_version": "1.1",
+    "method": "POST",
+    "scheme": "http",
+    "path": "/v1/grasps",
+    "raw_path": b"/v1/grasps",
+    "query_string": b"",
+    "root_path": "",
+    "headers": [(b"content-type", b"application/json")],
+    "client": ("127.0.0.1", 50000),
+    "server": ("test", 80),
+}
+
 
 @pytest.fixture
 def anyio_backend():
