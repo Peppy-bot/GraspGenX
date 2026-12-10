@@ -1,8 +1,41 @@
 """The settings: defaults, flags against variables, and each refusal."""
 
+from pathlib import Path
+
 import pytest
 
-from grasp_service.settings import Settings, SettingsError, parse_settings
+from grasp_service.settings import (
+    OPTIONS,
+    REQUIRED,
+    Settings,
+    SettingsError,
+    parse_settings,
+)
+
+README = Path(__file__).resolve().parents[1] / "README.md"
+
+
+def readme_defaults() -> dict[str, str]:
+    """The default of each variable in the settings table of the README."""
+    defaults = {}
+    for line in README.read_text().splitlines():
+        cells = [cell.strip().strip("`") for cell in line.strip("|").split("|")]
+        if len(cells) == 4 and cells[2].startswith("GRASP_SERVICE_"):
+            defaults[cells[2]] = cells[3]
+    return defaults
+
+
+def shown(default) -> str:
+    """A default as the README gives it."""
+    if default is REQUIRED:
+        return "required"
+    if default is None:
+        return "not set"
+    if isinstance(default, tuple):
+        return ",".join(default)
+    if isinstance(default, float) and default.is_integer():
+        return str(int(default))
+    return str(default)
 
 
 @pytest.fixture
@@ -33,6 +66,9 @@ def test_the_defaults_are_those_of_the_readme(folders):
     )
     assert str(settings.config) == folders["GRASP_SERVICE_CONFIG"]
     assert str(settings.assets_dir) == folders["GRASP_SERVICE_ASSETS_DIR"]
+    assert readme_defaults() == {
+        option.variable: shown(option.default) for option in OPTIONS
+    }
 
 
 def test_a_flag_wins_over_its_environment_variable(folders, tmp_path):
