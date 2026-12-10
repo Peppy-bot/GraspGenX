@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 import pytest
+from fastapi import FastAPI
 
 from grasp_service.app import create_app
 from grasp_service.profiles import GripperProfile, load_profiles, rigid_transform
@@ -48,22 +49,32 @@ def backend():
 
 
 @pytest.fixture
-def serve(backend):
+def build_app(backend):
     """Builds an app on `backend` with the test settings and the given
-    changes of them, and gives a client of it. At the end it frees each
-    blocked call and stops the thread of each gate."""
+    changes of them. At the end it frees each blocked call and stops the
+    thread of each gate."""
     apps = []
 
-    def make(**changes) -> httpx.AsyncClient:
+    def build(**changes) -> FastAPI:
         settings = dataclasses.replace(TEST_SETTINGS, **changes)
         apps.append(create_app(backend, PROFILES, settings))
-        transport = httpx.ASGITransport(app=apps[-1])
-        return httpx.AsyncClient(transport=transport, base_url="http://test")
+        return apps[-1]
 
-    yield make
+    yield build
     backend.release()
     for app in apps:
         app.state.gate.close()
+
+
+@pytest.fixture
+def serve(build_app):
+    """Gives a client of an app that `build_app` builds."""
+
+    def make(**changes) -> httpx.AsyncClient:
+        transport = httpx.ASGITransport(app=build_app(**changes))
+        return httpx.AsyncClient(transport=transport, base_url="http://test")
+
+    return make
 
 
 async def entered(backend: FakeBackend) -> None:
