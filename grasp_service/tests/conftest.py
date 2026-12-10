@@ -1,9 +1,71 @@
 """Fixtures of the grasp service tests. None of them needs a GPU, torch or
 graspgenx."""
 
+import asyncio
+import dataclasses
+from pathlib import Path
+
+import httpx
+import numpy as np
 import pytest
+
+from grasp_service.app import create_app
+from grasp_service.profiles import GripperProfile, load_profiles, rigid_transform
+from grasp_service.settings import Settings
+from grasp_service.tests.fake_backend import FakeBackend
+
+# Only stops a test that hangs: no result depends on it.
+HANG_S = 10.0
+
+PROFILES = {
+    **load_profiles(["openarm_v2"]),
+    "second": GripperProfile(name="second", base_to_grasp=rigid_transform(np.eye(4))),
+}
+
+TEST_SETTINGS = Settings(
+    config=Path("checkpoints"),
+    assets_dir=Path("assets"),
+    grippers=("openarm_v2", "second"),
+    host="127.0.0.1",
+    port=8600,
+    api_token=None,
+    num_grasps=200,
+    max_queue=2,
+    queue_timeout_s=HANG_S,
+    max_points=2000,
+    max_body_bytes=64_000,
+)
 
 
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.fixture
+def backend():
+    return FakeBackend()
+
+
+@pytest.fixture
+def serve(backend):
+    """Builds an app on `backend` with the test settings and the given
+    changes of them, and gives a client of it. At the end it frees each
+    blocked call and stops the thread of each gate."""
+    apps = []
+
+    def make(**changes) -> httpx.AsyncClient:
+        settings = dataclasses.replace(TEST_SETTINGS, **changes)
+        apps.append(create_app(backend, PROFILES, settings))
+        transport = httpx.ASGITransport(app=apps[-1])
+        return httpx.AsyncClient(transport=transport, base_url="http://test")
+
+    yield make
+    backend.release()
+    for app in apps:
+        app.state.gate.close()
+
+
+async def entered(backend: FakeBackend) -> None:
+    """Waits until one more call is inside the backend."""
+    assert await asyncio.to_thread(backend.entered.acquire, timeout=HANG_S)

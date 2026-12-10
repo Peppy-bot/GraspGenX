@@ -132,6 +132,12 @@ serve = [
     "msgpack",
     "msgpack-numpy",
 ]
+# The HTTP grasp service (grasp_service/). httpx is for its tests.
+http = [
+    "fastapi>=0.165,<1",
+    "uvicorn>=0.56,<1",
+    "httpx>=0.29,<1",
+]
 
 [tool.uv]
 # NumPy 1.26.4 supports the Python 3.11-3.12 development environments.
