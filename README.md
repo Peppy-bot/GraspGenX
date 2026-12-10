@@ -367,7 +367,7 @@ Procedural gripper meshes and URDFs are stored under `assets/proc_grippers/`, or
 
 ## Agentic Workflows
 
-See `mcp/` and `client-server/`.
+See `mcp/` and `client-server/`, and [`grasp_service/`](grasp_service/) for a stateless HTTP grasp service.
 
 
 ## Testing

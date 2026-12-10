@@ -1,0 +1,21 @@
+# The gripper profile of openarm_v2. The name of the gripper is the name of
+# this file.
+#
+# base_to_grasp takes the gripper base frame of GraspGenX (+Z approach, +X
+# closing) to Peppy's grasp frame (origin at the tcp, +Z approach, +Y
+# closing): grasp = pose @ base_to_grasp.
+#
+# base_to_grasp = base_rotation @ tcp_joint, with:
+# - base_rotation of assets/proc_grippers/openarm_v2/config.json: the rotation
+#   [[0, 1, 0], [1, 0, 0], [0, 0, -1]] and no translation;
+# - tcp_joint, the joint openarm_*_tcp_joint of Peppy's URDF:
+#   xyz (-0.0014, 0, -0.16), rpy (0, pi, 0).
+# The translation (0, -0.0014, 0.16) puts the tcp 16 cm along the approach
+# from the gripper base. A change of the tcp joint of the URDF needs a change
+# of this file.
+base_to_grasp = [
+    [0.0, 1.0, 0.0, 0.0],
+    [-1.0, 0.0, 0.0, -0.0014],
+    [0.0, 0.0, 1.0, 0.16],
+    [0.0, 0.0, 0.0, 1.0],
+]
