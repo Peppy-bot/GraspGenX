@@ -30,6 +30,118 @@ when they are not there. `GRASPGENX_CHECKPOINT_DIR` and
 The service runs in one process with one worker: that process holds the
 model. Python 3.11.3 or later.
 
+## Container image
+
+`grasp_service/Dockerfile` builds an image that holds the service, the
+model checkpoints and the gripper descriptions. It starts with no network.
+It writes nothing to the model, code or package folders, which are read-only
+for the user of the service; torch only needs a writable `/tmp`. The image
+has:
+
+- The CUDA 13.0 base image of Ubuntu 24.04
+  (`nvidia/cuda:13.0.3-base-ubuntu24.04`) and its Python 3.12.
+- The `graspgenx` package with the `http` extra only, at the versions of
+  `grasp_service/requirements-image.txt` (torch 2.14.1 for CUDA 13.0, which
+  the NVIDIA driver 580 runs). `TORCH_DISABLE_NATIVE_JIT` is a variable of
+  a private torch module (`torch/_native`), checked for torch 2.14.1; check
+  it again when torch moves.
+- The checkpoints of `huggingface.co/adithyamurali/GraspGenXModel` and the
+  gripper descriptions of
+  `huggingface.co/datasets/adithyamurali/gripper_descriptions`, each at a
+  fixed commit (the `ARG`s of the Dockerfile), in `/models`.
+- The gripper assets of this repository, `assets/proc_grippers/`.
+
+The service runs as the user `grasp` (uid 10001), in one process with one
+worker, and logs to stdout and stderr.
+
+### Build
+
+From a clone of this repository. The build fails when a file of
+`assets/proc_grippers/` is still a Git LFS pointer, so pull the LFS files
+first:
+
+```bash
+git lfs pull
+docker build -f grasp_service/Dockerfile -t graspgenx-grasp-service .
+```
+
+The build reads only the files that `.dockerignore` lets in. The order of
+the layers keeps the model files and the Python packages in the build cache
+when only the code of the service changes.
+
+The default base image is the CUDA `base` image, which holds only the CUDA
+runtime library: torch brings its own CUDA libraries. To build on the CUDA
+`runtime` image instead (1.5 GB more, compressed), give its digest:
+
+```bash
+docker build -f grasp_service/Dockerfile -t graspgenx-grasp-service:runtime \
+    --build-arg CUDA_IMAGE=nvidia/cuda:13.0.3-runtime-ubuntu24.04@sha256:76f46f3e649824ebd3685d3d86c42b0ea62af04f59242f419f56cd5804a72efb .
+```
+
+### Run
+
+On a machine with an NVIDIA GPU, a driver 580 or later and the NVIDIA
+Container Toolkit:
+
+```bash
+docker run --rm --gpus all -p 127.0.0.1:8600:8600 \
+    -e GRASP_SERVICE_API_TOKEN \
+    graspgenx-grasp-service
+```
+
+`-e GRASP_SERVICE_API_TOKEN` gives the container the value of the variable
+in the shell, so the token is not on the command line. The port opens when
+the model is loaded: `GET /health` then answers `ready`. `docker stop` sends
+SIGTERM, and the service stops cleanly.
+
+### Variables
+
+The image sets these variables. Do not change them:
+
+| Variable | Value |
+|---|---|
+| `GRASPGENX_CHECKPOINT_DIR` | `/models/graspgenx_checkpoints` |
+| `GRASPGENX_GRIPPER_CFG_DIR` | `/models/gripper_descriptions` |
+| `TORCH_DISABLE_NATIVE_JIT` | `1`: torch runs no Triton kernel that it must compile at run time, which needs a C compiler that the image does not have |
+
+The start command gives `--config /models/graspgenx_checkpoints/release` and
+`--assets-dir assets`. Each `GRASP_SERVICE_*` variable of
+[Settings](#settings) applies at run time. Set `GRASP_SERVICE_API_TOKEN` in
+each deployment: when it is not set, the service checks no token. Do not put
+the token in the image.
+
+### Measured
+
+On an NVIDIA A10 (driver 580), with the default image and the 1738 points
+of one object in each request:
+
+| | |
+|---|---|
+| Image size | 4.82 GB compressed, 13.5 GB on disk |
+| Largest layers | Python packages 6.07 GB, `/models` 2.01 GB (checkpoints 1.6 GB, gripper descriptions 304 MB), `assets/proc_grippers` 166 MB |
+| From `docker run` to the first 200 of `/health` | 7.8 to 10.1 s; the model load and the warm-up take about 7 s of it |
+| `POST /v1/grasps` | first call after ready 0.18 s; warm calls, median 153 to 167 ms |
+| Memory | peak 2.6 GiB while the model loads (cgroup `memory.peak`); GPU memory 1136 MiB |
+
+With `--cpus 4 --memory 16g` the numbers are the same.
+
+### Change the Python packages
+
+`grasp_service/requirements-image.txt` holds each package of the image, with
+its hashes. After a change of the dependencies or of the `http` extra in
+`pyproject.toml`, make it again from the repository root, on any machine:
+
+```bash
+uv pip compile pyproject.toml --extra http --python-version 3.12 \
+    --python-platform x86_64-manylinux_2_39 --torch-backend cu130 \
+    --generate-hashes --emit-index-url -o grasp_service/requirements-image.txt
+```
+
+The file is for Linux x86_64 and Python 3.12, whatever the machine that
+makes it. Keep `--torch-backend cu130` and the `cu130` of the Dockerfile
+together: the CUDA version of torch must be one that the driver of the
+target machine runs.
+
 ## Contract, version 1
 
 ### `GET /health`
