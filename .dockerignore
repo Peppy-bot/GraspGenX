@@ -1,0 +1,14 @@
+# The build context of grasp_service/Dockerfile: only the files that the
+# image of the grasp service needs. Everything else stays out, .git, virtual
+# environments, ext/, caches and .env files included.
+*
+!pyproject.toml
+!README.md
+!graspgenx/
+!grasp_service/
+!assets/proc_grippers/
+grasp_service/tests/
+**/__pycache__/
+**/*.pyc
+**/.env
+**/.env.*
