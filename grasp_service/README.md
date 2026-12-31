@@ -1,9 +1,9 @@
 # GraspGenX grasp service
 
-A stateless HTTP service in front of the GraspGenX diffusion model. One GPU
-machine serves many clients by URL: a client sends the points of one object
-and the name of a gripper, and gets back ranked 6-DoF grasps in Peppy's
-grasp frame.
+A stateless HTTP service in front of the GraspGenX model and its GraspMoE
+planner. One GPU machine serves many clients by URL: a client sends the
+points of one object and the name of a gripper, and gets back ranked 6-DoF
+grasps in Peppy's grasp frame.
 
 ## Start
 
@@ -152,7 +152,7 @@ No token. It answers only when the model and the grippers are loaded.
 {
   "status": "ready",
   "model": "graspgenx",
-  "planner": "diffusion",
+  "planner": "graspmoe",
   "grippers": ["openarm_v2"],
   "limits": {"min_points": 100, "max_points": 20000, "max_top_k": 200, "max_queue": 4}
 }
@@ -170,8 +170,9 @@ Request:
 }
 ```
 
-- `object_points`: required. The points of one object, in any frame. N from
-  100 to `max_points`.
+- `object_points`: required. The points of one object, in a frame whose +Z
+  axis points up, such as the base frame of the robot. N from 100 to
+  `max_points`.
 - `gripper`: required. One of the names that `/health` lists.
 - `top_k`: optional, an integer from 1 to 200, default 50.
 - No other field: an unknown field is refused. No scene cloud, no default
@@ -262,6 +263,24 @@ best = answer.json()["grasps"][0]
 print(best["position"], best["orientation"], best["score"])
 ```
 
+## The planner
+
+Each request runs one pass of GraspMoE on the points of the object:
+
+- The diffusion model samples `num_grasps` poses.
+- Box candidates come down on the object from above, along its oriented
+  bounding box: 12 turns about the vertical axis, a place every 2 cm along
+  the long side, and up to 8 heights. The finger tips stand 5 mm to 8 cm
+  under the top of the object, and never more than 1 mm under its lowest
+  point.
+- The discriminator of the model scores both kinds, and the answer ranks
+  them in one list.
+
+The box candidates need the up direction, so the points are in a frame
+whose +Z axis points up. They read how deep the hand is from `fingertip`
+in the `config.json` of the gripper asset: the distance from the gripper
+base to the tips of the closed fingers, along the approach.
+
 ## Settings
 
 A flag wins over its variable. A bad value refuses the start.
@@ -274,7 +293,7 @@ A flag wins over its variable. A bad value refuses the start.
 | Host | `--host` | `GRASP_SERVICE_HOST` | `0.0.0.0` |
 | Port | `--port` | `GRASP_SERVICE_PORT` | `8600` |
 | API token | none | `GRASP_SERVICE_API_TOKEN` | not set |
-| Grasps that each pass samples and keeps | `--num-grasps` | `GRASP_SERVICE_NUM_GRASPS` | `200` |
+| Poses that the diffusion model samples in each pass | `--num-grasps` | `GRASP_SERVICE_NUM_GRASPS` | `200` |
 | Requests that wait while one runs | `--max-queue` | `GRASP_SERVICE_MAX_QUEUE` | `4` |
 | Queue timeout (seconds) | `--queue-timeout-s` | `GRASP_SERVICE_QUEUE_TIMEOUT_S` | `10` |
 | Most points of one request | `--max-points` | `GRASP_SERVICE_MAX_POINTS` | `20000` |
@@ -303,17 +322,17 @@ cannot fit the queue timeout, the start log has a warning that gives the
 largest `max_queue` that fits.
 
 Measured on an NVIDIA A10 (24 GB), with `num_grasps` 200 and 20000 points:
-one warm pass takes 169 ms, so the default line of 4 waits up to 0.68 s,
-well within the queue timeout of 10 s. Requests with the 1000 to 1700
-points of one object took 144 to 165 ms of inference. The first pass after
+one warm pass takes 0.6 s, so the default line of 4 waits up to 2.4 s,
+well within the queue timeout of 10 s. Requests with the 1000 to 2200
+points of one object took 190 to 250 ms of inference. The first pass after
 the model loads took 2 to 13 s; the start runs it before the port opens.
 
 ## Limits of this version
 
-- Diffusion grasps only. No GraspMoE and no OBB grasps.
 - No collision filtering against a scene: the request holds one object.
 - The model does not predict the jaw width: `width_m` is the full opening.
-- `num_grasps` is fixed at start. `top_k` only cuts the ranked list.
+- `num_grasps` and the numbers of the box candidates are fixed at start.
+  `top_k` only cuts the ranked list.
 - One process and one GPU. No TLS: put the service behind a proxy that
   gives it.
 

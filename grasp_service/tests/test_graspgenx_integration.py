@@ -98,6 +98,13 @@ async def test_the_service_returns_ranked_grasps_for_openarm_v2_from_the_real_mo
     assert backend.model.grasp_generator.num_grasps_per_object == NUM_GRASPS
 
 
+def test_a_pass_joins_the_poses_of_the_model_and_the_box_candidates(backend):
+    found = backend.infer("openarm_v2", box_surface())
+    assert len(found.poses) == len(found.scores) > NUM_GRASPS
+    assert found.poses.shape[1:] == (4, 4)
+    assert np.all((found.scores >= 0.0) & (found.scores <= 1.0))
+
+
 def test_the_backend_times_a_warm_inference_at_start(backend):
     [(first_s, timed_s)] = backend.warm_up_times.values()
     assert first_s > 0 and timed_s > 0

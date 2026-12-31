@@ -148,7 +148,7 @@ OPTIONS = (
         "GRASP_SERVICE_NUM_GRASPS",
         _integer(1),
         200,
-        "grasps that the model samples and keeps for each request",
+        "poses that the diffusion model samples for each request",
     ),
     Option(
         "max_queue",
