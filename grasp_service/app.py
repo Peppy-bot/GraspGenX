@@ -18,6 +18,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
@@ -27,7 +28,7 @@ from starlette.requests import ClientDisconnect
 from grasp_service.backend import BackendOutOfMemory, GraspBackend
 from grasp_service.conversion import ranked_grasps
 from grasp_service.gate import InferenceGate, QueueFull, QueueTimeout
-from grasp_service.points import MIN_POINTS, PointsError, decode_object_points
+from grasp_service.points import MIN_POINTS, PointsError, decode_points
 from grasp_service.profiles import GripperProfile
 from grasp_service.schemas import (
     MAX_TOP_K,
@@ -212,6 +213,13 @@ def create_app(
     async def get_health() -> HealthResponse:
         return health
 
+    def points_of(field: str, text: str) -> np.ndarray:
+        try:
+            return decode_points(field, text, max_points=settings.max_points)
+        except PointsError as error:
+            problem = FieldProblem(field=field, problem=str(error))
+            raise invalid_request([problem]) from None
+
     async def answer_grasps(request: Request, facts: RequestFacts) -> JSONResponse:
         check_token(request, token)
         body = await read_body(request, settings.max_body_bytes)
@@ -228,16 +236,15 @@ def create_app(
                 known_grippers=grippers,
             )
         facts.gripper, facts.top_k = gripper, grasp_request.top_k
-        try:
-            points = decode_object_points(
-                grasp_request.object_points, max_points=settings.max_points
-            )
-        except PointsError as error:
-            problem = FieldProblem(field="object_points", problem=str(error))
-            raise invalid_request([problem]) from None
+        points = points_of("object_points", grasp_request.object_points)
         facts.points = len(points)
+        scene_points = None
+        if grasp_request.scene_points is not None:
+            scene_points = points_of("scene_points", grasp_request.scene_points)
         try:
-            result = await gate.run(lambda: backend.infer(gripper, points))
+            result = await gate.run(
+                lambda: backend.infer(gripper, points, scene_points)
+            )
         except QueueFull:
             raise Refusal(
                 429, "queue_full", "the waiting line is full", RETRY_AFTER
@@ -279,8 +286,9 @@ def create_app(
                 queued=round(result.queued_s * 1000, 1),
                 inference=round(result.call_s * 1000, 1),
             ),
+            scene=result.value.scene,
         )
-        return JSONResponse(answer.model_dump())
+        return JSONResponse(answer.model_dump(exclude_none=True))
 
     @app.post(
         "/v1/grasps",

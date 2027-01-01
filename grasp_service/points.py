@@ -1,4 +1,4 @@
-"""The object points of a request: base64 text to an (N, 3) float32 array.
+"""The points of a request: base64 text to an (N, 3) float32 array.
 
 The text is the base64 of N x 3 float32 values, little-endian, in metres.
 A refusal says what is wrong with counts only. It never holds a value of
@@ -20,13 +20,13 @@ MIN_POINTS = 100
 
 
 class PointsError(ValueError):
-    """The object points of a request cannot be used. The message holds
-    counts only."""
+    """The points of a field cannot be used. The message holds counts
+    only."""
 
 
-def decode_object_points(text: str, *, max_points: int) -> np.ndarray:
-    """The points that `text` holds, as an (N, 3) float32 array in C order
-    that owns its memory.
+def decode_points(field: str, text: str, *, max_points: int) -> np.ndarray:
+    """The points that `text`, the value of the request field `field`, holds,
+    as an (N, 3) float32 array in C order that owns its memory.
 
     Raises `PointsError` for text that is not base64, a byte count that is
     not a multiple of 12, fewer than `MIN_POINTS` points, more than
@@ -35,22 +35,20 @@ def decode_object_points(text: str, *, max_points: int) -> np.ndarray:
     try:
         raw = base64.b64decode(text, validate=True)
     except (binascii.Error, ValueError):
-        raise PointsError("object_points is not valid base64") from None
+        raise PointsError(f"{field} is not valid base64") from None
     if len(raw) % BYTES_PER_POINT != 0:
         raise PointsError(
-            f"object_points holds {len(raw)} bytes, which is not a multiple of "
+            f"{field} holds {len(raw)} bytes, which is not a multiple of "
             f"{BYTES_PER_POINT} (3 float32 values for each point)"
         )
     count = len(raw) // BYTES_PER_POINT
     if count < MIN_POINTS:
         raise PointsError(
-            f"object_points holds {count} points, fewer than the minimum of "
-            f"{MIN_POINTS}"
+            f"{field} holds {count} points, fewer than the minimum of {MIN_POINTS}"
         )
     if count > max_points:
         raise PointsError(
-            f"object_points holds {count} points, more than the maximum of "
-            f"{max_points}"
+            f"{field} holds {count} points, more than the maximum of {max_points}"
         )
     # `frombuffer` gives a read-only view of `raw`. `astype` makes the copy
     # that the array owns, in the byte order of the host.
@@ -58,7 +56,7 @@ def decode_object_points(text: str, *, max_points: int) -> np.ndarray:
     finite = np.isfinite(points).all(axis=1)
     if not finite.all():
         raise PointsError(
-            f"object_points holds a NaN or an infinite value in "
+            f"{field} holds a NaN or an infinite value in "
             f"{count - int(finite.sum())} of its {count} points"
         )
     return points

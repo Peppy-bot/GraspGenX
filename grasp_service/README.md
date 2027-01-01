@@ -3,7 +3,8 @@
 A stateless HTTP service in front of the GraspGenX model and its GraspMoE
 planner. One GPU machine serves many clients by URL: a client sends the
 points of one object and the name of a gripper, and gets back ranked 6-DoF
-grasps in Peppy's grasp frame.
+grasps in Peppy's grasp frame. When it also sends the points around the
+object, it gets back only grasps whose hand is free of them.
 
 ## Start
 
@@ -15,7 +16,7 @@ uv run --extra http python -m grasp_service \
 ```
 
 The command loads the model, builds one sampler for each gripper and times a
-warm pass, then opens the port. So when `GET /health` answers, the service
+warm request, then opens the port. So when `GET /health` answers, the service
 is ready:
 
 ```bash
@@ -165,6 +166,7 @@ Request:
 ```json
 {
   "object_points": "<base64 of float32 little-endian, N x 3, metres>",
+  "scene_points": "<the same encoding, optional>",
   "gripper": "openarm_v2",
   "top_k": 50
 }
@@ -173,10 +175,14 @@ Request:
 - `object_points`: required. The points of one object, in a frame whose +Z
   axis points up, such as the base frame of the robot. N from 100 to
   `max_points`.
+- `scene_points`: optional. The points around the object, in the encoding,
+  the frame and the limits of `object_points`: all that the hand must not
+  touch, such as the table and the neighbours. The points of the object may
+  be among them. With this field the answer holds only the grasps that pass
+  [the scene test](#the-scene-test).
 - `gripper`: required. One of the names that `/health` lists.
 - `top_k`: optional, an integer from 1 to 200, default 50.
-- No other field: an unknown field is refused. No scene cloud, no default
-  gripper.
+- No other field: an unknown field is refused. No default gripper.
 
 Answer, 200:
 
@@ -187,12 +193,17 @@ Answer, 200:
   "grasps": [
     {"position": [0.31, 0.02, 0.11], "orientation": [0.0, 1.0, 0.0, 0.0], "width_m": 0.132, "score": 0.93}
   ],
-  "timing_ms": {"queued": 3.1, "inference": 172.0}
+  "timing_ms": {"queued": 3.1, "inference": 172.0},
+  "scene": {
+    "scene_points": 8192, "item_points": 1480, "passes": 1,
+    "poses_tested": 680, "poses_moved_back": 41, "poses_free": 212
+  }
 }
 ```
 
 - `grasps`: best score first. At most `top_k` grasps, fewer when the model
-  gave fewer. No grasp is a 200 with an empty list.
+  gave fewer or fewer pass the scene test. No grasp is a 200 with an empty
+  list.
 - `position`: metres, in the frame of the input points. It is the grasp
   point (the tcp), not the gripper base.
 - `orientation`: unit quaternion `[x, y, z, w]` of Peppy's grasp frame: +Z
@@ -202,7 +213,13 @@ Answer, 200:
   sweep volume of the gripper asset (0.132 m for `openarm_v2`). The model
   does not predict it: do not use it as a jaw command.
 - `score`: from 0 to 1.
-- `timing_ms`: the wait for the model and the time of the model pass.
+- `timing_ms`: the wait for the model and the time of the model passes and
+  the scene test.
+- `scene`: what the scene test did. It is there only when the request has
+  `scene_points`. `item_points` of the scene points count as the object.
+  `passes` of the model gave `poses_tested` poses. `poses_free` of them stay,
+  before `top_k` cuts the list, and `poses_moved_back` of these stand farther
+  back than the model put them.
 
 Errors have one body shape, `{"error": "<code>", "message": "<text>"}`,
 with `fields` (a list of `{"field", "problem"}`, at most 10) for
@@ -281,6 +298,39 @@ whose +Z axis points up. They read how deep the hand is from `fingertip`
 in the `config.json` of the gripper asset: the distance from the gripper
 base to the tips of the closed fingers, along the approach.
 
+## The scene test
+
+With `scene_points`, a grasp stays only when the hand is free of the scene:
+
+- The scene points within 1 cm of a point of the object are the object. Each
+  other scene point is an obstacle. The test knows no table and no height, so
+  a shelf or the top of a box works the same.
+- No point of the hand is nearer than 1 cm to an obstacle. The finger tips
+  may come to 4 mm of what lies ahead of them along the approach.
+- The same holds 3 cm and 6 cm back along the approach, on the way in.
+- The jaws are open 2 cm wider on each side than the object between the pads,
+  or as wide as they go. The test covers the fingers from that opening to
+  shut.
+
+A pose that is not free moves back along its approach, in steps of 5 mm and
+3 cm at most, to the first place where it is free and at least 20 points of
+the object are between the pads. **So an answer can hold a grasp that the
+model did not give**: its score is the score of the pose before the move. A
+pose with no such place is dropped.
+
+When fewer than 100 poses stay, the diffusion model samples again, 3 passes
+at most. A client that measures the jaw opening from the object has to open
+as wide as the test does, or less.
+
+The shape of the hand comes from the gripper asset at start: the links and
+the collision meshes of `gripper.urdf`, at 6 openings between `close` and
+`open` of `config.json`. A URDF with a collision shape that is not a mesh
+refuses the start.
+
+`python -m grasp_service.replay <url> <request>.npz ...` sends saved requests
+(`object_points` and `scene_points` in each file) to a service and prints the
+counts and the seconds of each.
+
 ## Settings
 
 A flag wins over its variable. A bad value refuses the start.
@@ -309,27 +359,30 @@ transform from the gripper base frame of GraspGenX to Peppy's grasp frame.
 
 ## The waiting line and the queue timeout
 
-The GPU runs one model pass at a time. One request is one pass. While a pass
-runs, up to `max_queue` requests wait; one more gets 429 at once. A request
-that waits longer than the queue timeout gets 503. Both carry
-`Retry-After: 1`.
+The GPU runs one request at a time. A request is one pass of the model, and
+up to 3 with `scene_points`. While a request runs, up to `max_queue` requests
+wait; one more gets 429 at once. A request that waits longer than the queue
+timeout gets 503. Both carry `Retry-After: 1`.
 
-The last request of a full line waits for the pass that runs and for the
+The last request of a full line waits for the request that runs and for the
 `max_queue - 1` requests before it: up to `max_queue x` the time of one
-pass. At start the service times one warm pass for each gripper, with a
-cloud of `max_points` points, and logs both numbers. When a full line
-cannot fit the queue timeout, the start log has a warning that gives the
-largest `max_queue` that fits.
+request. At start the service times the longest warm request for each
+gripper, 3 passes with `max_points` object points and as many scene points,
+and logs both numbers. When a full line cannot fit the queue timeout, the
+start log has a warning that gives the largest `max_queue` that fits.
 
-Measured on an NVIDIA A10 (24 GB), with `num_grasps` 200 and 20000 points:
-one warm pass takes 0.6 s, so the default line of 4 waits up to 2.4 s,
-well within the queue timeout of 10 s. Requests with the 1000 to 2200
-points of one object took 190 to 250 ms of inference. The first pass after
-the model loads took 2 to 13 s; the start runs it before the port opens.
+Measured on an NVIDIA A10 (24 GB), with `num_grasps` 200: the longest warm
+request, 3 passes with 20000 object points and 20000 scene points, takes
+1.5 s, so the default line of 4 waits up to 6 s, within the queue timeout of
+10 s. The first such request after the model loads took 3.1 to 3.3 s; the
+start runs it before the port opens. 18 requests of real tabletop scenes,
+with 8192 scene points each, took 0.39 s on average and 0.76 s at most. The
+same requests with no scene points took 0.18 s on average.
 
 ## Limits of this version
 
-- No collision filtering against a scene: the request holds one object.
+- The scene test sees only the scene points: what the camera does not see is
+  free. It tests the hand, not the arm.
 - The model does not predict the jaw width: `width_m` is the full opening.
 - `num_grasps` and the numbers of the box candidates are fixed at start.
   `top_k` only cuts the ranked list.
@@ -338,8 +391,9 @@ the model loads took 2 to 13 s; the start runs it before the port opens.
 
 ## Tests
 
-The tests need no GPU, no torch and no import of `graspgenx`; a fake
-backend stands in for the model:
+The tests need no GPU and no import of `graspgenx`; a fake backend stands in
+for the model. The tests of the scene test run on the CPU and are skipped
+when torch is not there:
 
 ```bash
 uv run --extra http --extra dev pytest grasp_service/tests

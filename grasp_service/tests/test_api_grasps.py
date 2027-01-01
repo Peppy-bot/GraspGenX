@@ -78,3 +78,27 @@ async def test_the_answer_names_the_model_the_gripper_and_the_times(serve):
     timing = reply["timing_ms"]
     assert set(timing) == {"queued", "inference"}
     assert timing["queued"] >= 0 and timing["inference"] >= 0
+
+
+async def test_a_request_with_scene_points_gets_the_counts_of_the_scene_test(serve):
+    scene = encoded(cloud(700, seed=2))
+    async with serve() as client:
+        answer = await client.post(
+            "/v1/grasps", json=body(cloud(400), scene_points=scene)
+        )
+    assert answer.status_code == 200
+    assert answer.json()["scene"] == {
+        "scene_points": 700,
+        "item_points": 0,
+        "passes": 1,
+        "poses_tested": 20,
+        "poses_moved_back": 0,
+        "poses_free": 20,
+    }
+
+
+@pytest.mark.parametrize("extra", [{}, {"scene_points": None}])
+async def test_an_answer_with_no_scene_points_has_no_scene_counts(serve, extra):
+    async with serve() as client:
+        answer = await client.post("/v1/grasps", json=body(cloud(400), **extra))
+    assert set(answer.json()) == {"model", "gripper", "grasps", "timing_ms"}
