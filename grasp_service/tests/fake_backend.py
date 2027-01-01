@@ -2,17 +2,20 @@
 
 For N points with centroid c, it gives N // 20 poses: each has no rotation
 and stands at c, raised by 1 mm for each place in the list, and their scores
-are not in order. So each answer shows which input it came from.
+are not in order. So each answer shows which input it came from. With scene
+points it gives the same poses, and counts that hold their number.
 """
 
 from __future__ import annotations
 
 import base64
+import dataclasses
 import threading
 
 import numpy as np
 
 from grasp_service.backend import RawGrasps
+from grasp_service.schemas import SceneCounts
 
 OPENINGS = {"openarm_v2": 0.132, "second": 0.08}
 
@@ -41,6 +44,18 @@ def raw_grasps_of(points: np.ndarray) -> RawGrasps:
     return RawGrasps(poses=poses, scores=scores)
 
 
+def scene_counts_of(grasps: RawGrasps, scene_points: np.ndarray) -> SceneCounts:
+    """The counts of the fake for `grasps`, all of them free."""
+    return SceneCounts(
+        scene_points=len(scene_points),
+        item_points=0,
+        passes=1,
+        poses_tested=len(grasps.poses),
+        poses_moved_back=0,
+        poses_free=len(grasps.poses),
+    )
+
+
 class FakeBackend:
     model_name = "graspgenx"
     planner = "graspmoe"
@@ -61,7 +76,9 @@ class FakeBackend:
         self.most_inside = 0
         self._lock = threading.Lock()
 
-    def infer(self, gripper: str, points: np.ndarray) -> RawGrasps:
+    def infer(
+        self, gripper: str, points: np.ndarray, scene_points: np.ndarray | None = None
+    ) -> RawGrasps:
         with self._lock:
             self.calls += 1
             self.inside += 1
@@ -72,7 +89,12 @@ class FakeBackend:
                 self.hold.wait()
             if self.error is not None:
                 raise self.error
-            return self.answer(points)
+            grasps = self.answer(points)
+            if scene_points is None:
+                return grasps
+            return dataclasses.replace(
+                grasps, scene=scene_counts_of(grasps, scene_points)
+            )
         finally:
             with self._lock:
                 self.inside -= 1

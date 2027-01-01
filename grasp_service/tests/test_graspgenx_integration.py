@@ -18,6 +18,12 @@ import pytest
 
 from grasp_service.app import create_app
 from grasp_service.backend import BackendOutOfMemory
+from grasp_service.graspgenx_backend import (
+    MAX_PASSES,
+    WARM_UP_BALL_M,
+    WARM_UP_SHELL_M,
+    warm_up_cloud,
+)
 from grasp_service.profiles import load_profiles
 from grasp_service.tests.conftest import TEST_SETTINGS, client_of
 from grasp_service.tests.fake_backend import encoded
@@ -103,6 +109,43 @@ def test_a_pass_joins_the_poses_of_the_model_and_the_box_candidates(backend):
     assert len(found.poses) == len(found.scores) > NUM_GRASPS
     assert found.poses.shape[1:] == (4, 4)
     assert np.all((found.scores >= 0.0) & (found.scores <= 1.0))
+
+
+def table_around(centre=(0.5, 0.0), half_size=0.3, spacing=0.008):
+    """Points on a flat table at z = 0."""
+    steps = np.arange(-half_size, half_size, spacing)
+    x, y = np.meshgrid(steps + centre[0], steps + centre[1])
+    return np.stack([x, y, np.zeros_like(x)], axis=-1).reshape(-1, 3)
+
+
+@pytest.mark.anyio
+async def test_with_scene_points_no_returned_hand_reaches_under_the_table(app, backend):
+    item = box_surface()
+    scene = np.concatenate([item, table_around()]).astype(np.float32)
+    request = {"object_points": encoded(item), "gripper": "openarm_v2", "top_k": 200}
+    async with client_of(app) as client:
+        alone = await client.post("/v1/grasps", json=request)
+        tested = await client.post(
+            "/v1/grasps", json=request | {"scene_points": encoded(scene)}
+        )
+    assert "scene" not in alone.json()
+    assert tested.status_code == 200
+    counts, grasps = tested.json()["scene"], tested.json()["grasps"]
+    assert counts["scene_points"] == len(scene)
+    assert len(item) <= counts["item_points"] < len(scene)
+    assert 0 < len(grasps) == min(200, counts["poses_free"])
+    assert counts["poses_free"] <= counts["poses_tested"]
+    # The tcp stands 1 cm behind the tips, which stay 4 mm over the table.
+    assert min(grasp["position"][2] for grasp in grasps) > 0.0
+
+
+def test_when_no_pose_is_free_the_request_makes_all_its_passes(backend):
+    item = warm_up_cloud(3000, WARM_UP_BALL_M)
+    shell = warm_up_cloud(6000, WARM_UP_SHELL_M)
+    found = backend.infer("openarm_v2", item, shell)
+    assert found.poses.shape == (0, 4, 4) and found.scores.shape == (0,)
+    assert (found.scene.passes, found.scene.poses_free) == (MAX_PASSES, 0)
+    assert found.scene.poses_tested > MAX_PASSES * NUM_GRASPS
 
 
 def test_the_backend_times_a_warm_inference_at_start(backend):

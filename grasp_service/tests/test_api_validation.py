@@ -94,6 +94,23 @@ async def test_a_nan_or_an_infinite_value_is_a_422(serve, value):
     assert "NaN or an infinite value in 1 of its 400" in problem["object_points"]
 
 
+@pytest.mark.parametrize(
+    "scene_points, problem",
+    [
+        ("not base64!!", "scene_points is not valid base64"),
+        (encoded(cloud(99)), "scene_points holds 99 points, fewer than"),
+        (encoded(cloud(2001)), "scene_points holds 2001 points, more than"),
+        (encoded(np.full((100, 3), np.nan)), "scene_points holds a NaN or an"),
+        (42, "Input should be a valid string"),
+    ],
+)
+async def test_bad_scene_points_are_a_422(serve, backend, scene_points, problem):
+    refused = refused_fields(await post(serve, body(scene_points=scene_points)))
+    assert set(refused) == {"scene_points"}
+    assert refused["scene_points"].startswith(problem)
+    assert backend.calls == 0
+
+
 @pytest.mark.parametrize("top_k", [0, -3, 201, "5", 5.5, 5.0, True, None])
 async def test_top_k_out_of_range_is_a_422(serve, top_k):
     assert set(refused_fields(await post(serve, body(top_k=top_k)))) == {"top_k"}
@@ -126,6 +143,8 @@ REJECTED = [
     body(marked_cloud(99)),
     body(marked_cloud(2001)),
     body(not_finite_marked()),
+    body(scene_points=MARK),
+    body(scene_points=encoded(marked_cloud(99))),
     body(gripper=MARK),
     body(top_k=MARK),
     body(**{MARK: MARK}),
