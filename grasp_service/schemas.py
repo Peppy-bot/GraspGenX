@@ -24,6 +24,12 @@ class GraspRequest(BaseModel):
         description="base64 of float32 little-endian values, N x 3, in metres: "
         "the points of one object, in a frame whose +Z axis points up"
     )
+    scene_points: str | None = Field(
+        None,
+        description="the points around the object, the object and what it stands "
+        "on among them, in the encoding and the frame of object_points. With "
+        "them the answer holds only grasps whose hand is free of the scene",
+    )
     gripper: str = Field(description="one of the grippers that /health lists")
     top_k: int = Field(DEFAULT_TOP_K, ge=1, le=MAX_TOP_K)
 
@@ -42,7 +48,24 @@ class Grasp(BaseModel):
 
 class Timing(BaseModel):
     queued: float = Field(description="milliseconds of wait for the model")
-    inference: float = Field(description="milliseconds of the model pass")
+    inference: float = Field(
+        description="milliseconds of the model passes and the scene test"
+    )
+
+
+class SceneCounts(BaseModel):
+    """What the scene test did in one request."""
+
+    scene_points: int
+    item_points: int = Field(description="scene points taken as the object")
+    passes: int = Field(description="passes of the model")
+    poses_tested: int
+    poses_moved_back: int = Field(
+        description="poses that are free only farther back, and stand there"
+    )
+    poses_free: int = Field(
+        description="poses that stay, the moved ones among them, before top_k"
+    )
 
 
 class GraspResponse(BaseModel):
@@ -50,6 +73,9 @@ class GraspResponse(BaseModel):
     gripper: str
     grasps: list[Grasp] = Field(description="best score first, at most top_k")
     timing_ms: Timing
+    scene: SceneCounts | None = Field(
+        None, description="only in the answer to a request with scene_points"
+    )
 
 
 class Limits(BaseModel):

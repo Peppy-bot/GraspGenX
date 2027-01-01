@@ -1,7 +1,7 @@
 """The start command of the service: `python -m grasp_service`.
 
 It reads the settings and the gripper profiles, loads the model and times
-a warm pass, warns when a full waiting line cannot fit the queue timeout,
+a warm request, warns when a full waiting line cannot fit the queue timeout,
 then serves the app with uvicorn in one process. The port opens only when
 the model and the grippers are loaded.
 """
@@ -62,7 +62,7 @@ def main(argv: list[str]) -> int:
     )
     for name, (first_s, timed_s) in backend.warm_up_times.items():
         logger.info(
-            "warm-up of %s with %d points: first pass %.3f s, timed pass %.3f s",
+            "warm-up of %s with %d points: first request %.3f s, timed request %.3f s",
             name,
             settings.max_points,
             first_s,
