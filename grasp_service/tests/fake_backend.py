@@ -43,7 +43,7 @@ def raw_grasps_of(points: np.ndarray) -> RawGrasps:
 
 class FakeBackend:
     model_name = "graspgenx"
-    planner = "diffusion"
+    planner = "graspmoe"
 
     def __init__(self, openings=None, warm_inference_s: float = 0.25):
         self.openings = dict(OPENINGS if openings is None else openings)

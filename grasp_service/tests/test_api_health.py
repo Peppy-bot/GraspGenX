@@ -12,7 +12,7 @@ async def test_health_reports_ready_with_the_model_the_grippers_and_the_limits(s
     assert answer.json() == {
         "status": "ready",
         "model": "graspgenx",
-        "planner": "diffusion",
+        "planner": "graspmoe",
         "grippers": ["openarm_v2", "second"],
         "limits": {
             "min_points": 100,

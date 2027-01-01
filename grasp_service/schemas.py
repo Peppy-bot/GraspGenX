@@ -22,7 +22,7 @@ class GraspRequest(BaseModel):
 
     object_points: str = Field(
         description="base64 of float32 little-endian values, N x 3, in metres: "
-        "the points of one object, in any frame"
+        "the points of one object, in a frame whose +Z axis points up"
     )
     gripper: str = Field(description="one of the grippers that /health lists")
     top_k: int = Field(DEFAULT_TOP_K, ge=1, le=MAX_TOP_K)
